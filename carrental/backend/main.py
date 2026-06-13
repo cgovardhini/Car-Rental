@@ -1,13 +1,12 @@
 from fastapi import FastAPI, HTTPException, Depends, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from pydantic import BaseModel, EmailStr
-from typing import Optional, List
+from pydantic import BaseModel
+from typing import Optional
 import sqlite3
 import hashlib
 import jwt
 import datetime
-import os
 
 app = FastAPI(title="Car Rental API")
 
@@ -23,9 +22,7 @@ SECRET_KEY = "carrental_secret_2024"
 ALGORITHM = "HS256"
 DB_PATH = "carrental.db"
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
-
-# ─── DB Init ──────────────────────────────────────────────────────────────────
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="login")
 
 def get_db():
     conn = sqlite3.connect(DB_PATH)
@@ -95,9 +92,7 @@ def init_db():
             admin_password TEXT NOT NULL
         );
     """)
-    # Seed admin
     c.execute("INSERT OR IGNORE INTO admin VALUES ('ADMIN', 'ADMIN')")
-    # Seed cars
     cars = [
         ("FERRARI", "PETROL", 5, 5000, "ferrari.jpg", "Y"),
         ("LAMBORGHINI", "DIESEL", 6, 7000, "lamborghini.webp", "Y"),
@@ -110,8 +105,6 @@ def init_db():
     conn.close()
 
 init_db()
-
-# ─── Helpers ──────────────────────────────────────────────────────────────────
 
 def hash_password(pwd: str) -> str:
     return hashlib.md5(pwd.encode()).hexdigest()
@@ -127,7 +120,7 @@ def decode_token(token: str) -> dict:
     except:
         raise HTTPException(status_code=401, detail="Invalid token")
 
-def get_current_user(token: str = Depends(oauth2_scheme), db: sqlite3.Connection = Depends(get_db)):
+def get_current_user(token: str = Depends(oauth2_scheme)):
     payload = decode_token(token)
     email = payload.get("sub")
     role = payload.get("role", "user")
@@ -135,8 +128,7 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: sqlite3.Connection
         raise HTTPException(status_code=401, detail="Invalid token")
     return {"email": email, "role": role}
 
-# ─── Models ───────────────────────────────────────────────────────────────────
-
+# Models
 class UserRegister(BaseModel):
     email: str
     fname: str
@@ -178,17 +170,14 @@ class AdminLogin(BaseModel):
     admin_id: str
     admin_password: str
 
-# ─── Auth Routes ──────────────────────────────────────────────────────────────
-
+# Auth
 @app.post("/register")
 def register(user: UserRegister, db: sqlite3.Connection = Depends(get_db)):
     existing = db.execute("SELECT email FROM users WHERE email=?", (user.email,)).fetchone()
     if existing:
         raise HTTPException(status_code=400, detail="Email already registered")
-    db.execute(
-        "INSERT INTO users VALUES (?,?,?,?,?,?,?,'user')",
-        (user.email, user.fname, user.lname, user.lic_num, user.phone, hash_password(user.password), user.gender)
-    )
+    db.execute("INSERT INTO users VALUES (?,?,?,?,?,?,?,'user')",
+        (user.email, user.fname, user.lname, user.lic_num, user.phone, hash_password(user.password), user.gender))
     db.commit()
     return {"message": "Registration successful"}
 
@@ -217,8 +206,7 @@ def me(current_user=Depends(get_current_user), db: sqlite3.Connection = Depends(
         raise HTTPException(status_code=404, detail="User not found")
     return dict(row)
 
-# ─── Cars ─────────────────────────────────────────────────────────────────────
-
+# Cars
 @app.get("/cars")
 def get_cars(db: sqlite3.Connection = Depends(get_db)):
     rows = db.execute("SELECT * FROM cars").fetchall()
@@ -228,10 +216,8 @@ def get_cars(db: sqlite3.Connection = Depends(get_db)):
 def add_car(car: CarCreate, current_user=Depends(get_current_user), db: sqlite3.Connection = Depends(get_db)):
     if current_user["role"] != "admin":
         raise HTTPException(status_code=403, detail="Admin only")
-    db.execute(
-        "INSERT INTO cars (car_name,fuel_type,capacity,price,car_img,available) VALUES (?,?,?,?,?,?)",
-        (car.car_name, car.fuel_type, car.capacity, car.price, car.car_img, car.available)
-    )
+    db.execute("INSERT INTO cars (car_name,fuel_type,capacity,price,car_img,available) VALUES (?,?,?,?,?,?)",
+        (car.car_name, car.fuel_type, car.capacity, car.price, car.car_img, car.available))
     db.commit()
     return {"message": "Car added"}
 
@@ -243,26 +229,15 @@ def delete_car(car_id: int, current_user=Depends(get_current_user), db: sqlite3.
     db.commit()
     return {"message": "Car deleted"}
 
-@app.patch("/cars/{car_id}")
-def update_car_availability(car_id: int, body: dict, current_user=Depends(get_current_user), db: sqlite3.Connection = Depends(get_db)):
-    if current_user["role"] != "admin":
-        raise HTTPException(status_code=403, detail="Admin only")
-    db.execute("UPDATE cars SET available=? WHERE car_id=?", (body.get("available"), car_id))
-    db.commit()
-    return {"message": "Updated"}
-
-# ─── Bookings ─────────────────────────────────────────────────────────────────
-
+# Bookings
 @app.post("/bookings")
 def create_booking(b: BookingCreate, current_user=Depends(get_current_user), db: sqlite3.Connection = Depends(get_db)):
     car = db.execute("SELECT * FROM cars WHERE car_id=?", (b.car_id,)).fetchone()
     if not car or car["available"] != "Y":
         raise HTTPException(status_code=400, detail="Car not available")
     price = car["price"] * b.duration
-    db.execute(
-        "INSERT INTO booking (car_id,email,book_place,book_date,duration,phone_number,destination,return_date,price) VALUES (?,?,?,?,?,?,?,?,?)",
-        (b.car_id, current_user["email"], b.book_place, b.book_date, b.duration, b.phone_number, b.destination, b.return_date, price)
-    )
+    db.execute("INSERT INTO booking (car_id,email,book_place,book_date,duration,phone_number,destination,return_date,price) VALUES (?,?,?,?,?,?,?,?,?)",
+        (b.car_id, current_user["email"], b.book_place, b.book_date, b.duration, b.phone_number, b.destination, b.return_date, price))
     db.commit()
     book_id = db.execute("SELECT last_insert_rowid()").fetchone()[0]
     return {"message": "Booking created", "book_id": book_id, "price": price}
@@ -271,17 +246,14 @@ def create_booking(b: BookingCreate, current_user=Depends(get_current_user), db:
 def my_bookings(current_user=Depends(get_current_user), db: sqlite3.Connection = Depends(get_db)):
     rows = db.execute(
         "SELECT b.*, c.car_name, c.car_img FROM booking b JOIN cars c ON b.car_id=c.car_id WHERE b.email=? ORDER BY b.book_id DESC",
-        (current_user["email"],)
-    ).fetchall()
+        (current_user["email"],)).fetchall()
     return [dict(r) for r in rows]
 
 @app.get("/bookings/all")
 def all_bookings(current_user=Depends(get_current_user), db: sqlite3.Connection = Depends(get_db)):
     if current_user["role"] != "admin":
         raise HTTPException(status_code=403, detail="Admin only")
-    rows = db.execute(
-        "SELECT b.*, c.car_name FROM booking b JOIN cars c ON b.car_id=c.car_id ORDER BY b.book_id DESC"
-    ).fetchall()
+    rows = db.execute("SELECT b.*, c.car_name FROM booking b JOIN cars c ON b.car_id=c.car_id ORDER BY b.book_id DESC").fetchall()
     return [dict(r) for r in rows]
 
 @app.patch("/bookings/{book_id}/approve")
@@ -309,8 +281,7 @@ def cancel_booking(book_id: int, current_user=Depends(get_current_user), db: sql
     db.commit()
     return {"message": "Cancelled"}
 
-# ─── Payment ──────────────────────────────────────────────────────────────────
-
+# Payment
 @app.post("/payment")
 def make_payment(p: PaymentCreate, current_user=Depends(get_current_user), db: sqlite3.Connection = Depends(get_db)):
     booking = db.execute("SELECT * FROM booking WHERE book_id=?", (p.book_id,)).fetchone()
@@ -319,17 +290,13 @@ def make_payment(p: PaymentCreate, current_user=Depends(get_current_user), db: s
     existing = db.execute("SELECT pay_id FROM payment WHERE book_id=?", (p.book_id,)).fetchone()
     if existing:
         raise HTTPException(status_code=400, detail="Already paid")
-    db.execute(
-        "INSERT INTO payment (book_id,payment_method,card_no,exp_date,cvv,upi_id,price) VALUES (?,?,?,?,?,?,?)",
-        (p.book_id, p.payment_method, p.card_no, p.exp_date, p.cvv, p.upi_id, booking["price"])
-    )
-    # Mark car unavailable
+    db.execute("INSERT INTO payment (book_id,payment_method,card_no,exp_date,cvv,upi_id,price) VALUES (?,?,?,?,?,?,?)",
+        (p.book_id, p.payment_method, p.card_no, p.exp_date, p.cvv, p.upi_id, booking["price"]))
     db.execute("UPDATE cars SET available='N' WHERE car_id=?", (booking["car_id"],))
     db.commit()
     return {"message": "Payment successful"}
 
-# ─── Feedback ─────────────────────────────────────────────────────────────────
-
+# Feedback
 @app.post("/feedback")
 def submit_feedback(f: FeedbackCreate, current_user=Depends(get_current_user), db: sqlite3.Connection = Depends(get_db)):
     db.execute("INSERT INTO feedback (email,comment) VALUES (?,?)", (current_user["email"], f.comment))
@@ -343,8 +310,7 @@ def get_feedback(current_user=Depends(get_current_user), db: sqlite3.Connection 
     rows = db.execute("SELECT * FROM feedback ORDER BY fed_id DESC").fetchall()
     return [dict(r) for r in rows]
 
-# ─── Users (admin) ────────────────────────────────────────────────────────────
-
+# Users (admin)
 @app.get("/users")
 def get_users(current_user=Depends(get_current_user), db: sqlite3.Connection = Depends(get_db)):
     if current_user["role"] != "admin":
@@ -360,8 +326,7 @@ def delete_user(email: str, current_user=Depends(get_current_user), db: sqlite3.
     db.commit()
     return {"message": "User deleted"}
 
-# ─── Stats (admin dashboard) ──────────────────────────────────────────────────
-
+# Stats
 @app.get("/stats")
 def get_stats(current_user=Depends(get_current_user), db: sqlite3.Connection = Depends(get_db)):
     if current_user["role"] != "admin":
@@ -371,10 +336,5 @@ def get_stats(current_user=Depends(get_current_user), db: sqlite3.Connection = D
     total_cars = db.execute("SELECT COUNT(*) as c FROM cars").fetchone()["c"]
     total_revenue = db.execute("SELECT SUM(price) as s FROM payment").fetchone()["s"] or 0
     pending = db.execute("SELECT COUNT(*) as c FROM booking WHERE book_status='UNDER PROCESSING'").fetchone()["c"]
-    return {
-        "total_bookings": total_bookings,
-        "total_users": total_users,
-        "total_cars": total_cars,
-        "total_revenue": total_revenue,
-        "pending_bookings": pending
-    }
+    return {"total_bookings": total_bookings, "total_users": total_users,
+            "total_cars": total_cars, "total_revenue": total_revenue, "pending_bookings": pending}
